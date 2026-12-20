@@ -1,11 +1,14 @@
 # DRAGONFALL — Echoes of Eternity
+
+**Rilis uji terbaru: [0.2.1 — Uji Kontrol](README-0.2.1.md)**
+
 ## 0.2.0 — Rise of the Dragons (Android test)
 
 Original offline isometric 3D action RPG, developed separately from Glowstead for Hedi.
 Godot 4.8 stable • Android ARM64 • application ID `id.hedi.dragonfall`.
 
 ## Getting started
-- Clone the private repository. Its reusable game assets are stored in compressed, checksum-verified parts under `asset-bundles/` to avoid per-file upload limits.
+- Clone this repository. Its reusable game assets are stored in compressed, checksum-verified parts under `asset-bundles/` to avoid per-file upload limits.
 - Run `python scripts/unpack_assets.py` once in the root to restore all model, texture, audio and license files to `assets/`. A downloaded full project ZIP already includes the assets.
 - Open `project.godot` with Godot 4.8, wait for import, press F5.
 - Choose a hero, then World → Whispering Wilds to begin the campaign.

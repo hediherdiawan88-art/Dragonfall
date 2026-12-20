@@ -2,6 +2,8 @@ extends Node3D
 const D=preload("res://data.gd")
 const Actor=preload("res://actor.gd")
 const Depths=preload("res://depths.gd")
+const Terrain=preload("res://terrain.gd")
+var ground_profile=Terrain.new()
 const SAVE="user://dragonfall_01.json"
 var hero:Node3D
 var world:Node3D
@@ -84,7 +86,16 @@ var boss_spawned:bool=false
 var dialog_open:bool=false
 var dragging:bool=false
 var touch_id:int=-1
-var touch_start:Vector2
+var menu_bar:HBoxContainer
+var combat_ui:Control
+var zoom_ui:Control
+var auto_status:Label
+var modal_veil:ColorRect
+var mobile_buttons:Array[Button]=[]
+var actions_by_finger:Dictionary={}
+var attack_button:Button
+var camera_size:float=27.0
+var auto_combat:bool=false
 var stick:Control
 var flash:ColorRect
 var session_claimed:bool=false
@@ -98,6 +109,7 @@ func _ready():
   started=true
   enter_zone(0)
   daily_reward()
+  sync_gameplay_ui()
  else:
   enter_zone(0)
   show_classes()
@@ -125,7 +137,7 @@ func setup_scene():
  add_child(light)
  cam=Camera3D.new()
  cam.projection=Camera3D.PROJECTION_ORTHOGONAL
- cam.size=27
+ cam.size=camera_size
  cam.current=true
  add_child(cam)
  sound=AudioStreamPlayer.new()
@@ -161,119 +173,255 @@ func button(txt:String,cb:Callable)->Button:
  b.text=txt
  b.custom_minimum_size=Vector2(0,42)
  b.add_theme_font_size_override("font_size",17)
- b.add_theme_stylebox_override("normal",style(Color("#df202735"),Color("#617384")))
- b.add_theme_stylebox_override("hover",style(Color("#ed394d60"),Color("#e2bc75")))
- b.add_theme_stylebox_override("pressed",style(Color("#e84a6276"),Color("#ffd78d")))
+ b.add_theme_stylebox_override("normal",style(Color(0.10,0.17,0.24,0.95),Color("#65879f"))) 
+ b.add_theme_color_override("font_color",Color("#fff7e7"))
+ b.add_theme_stylebox_override("hover",style(Color(0.19,0.30,0.40,0.98),Color("#e2bc75")))
+ b.add_theme_stylebox_override("pressed",style(Color(0.23,0.36,0.47,1.0),Color("#ffd78d")))
  b.pressed.connect(cb)
+ return b
+
+class RoundAction:
+ extends Button
+ func _has_point(point:Vector2)->bool:
+  return point.distance_to(size*0.5)<=minf(size.x,size.y)*0.5
+
+func anchor_rect(control:Control,anchor:Vector2,offset:Vector2,extent:Vector2):
+ control.anchor_left=anchor.x
+ control.anchor_right=anchor.x
+ control.anchor_top=anchor.y
+ control.anchor_bottom=anchor.y
+ control.offset_left=offset.x
+ control.offset_top=offset.y
+ control.offset_right=offset.x+extent.x
+ control.offset_bottom=offset.y+extent.y
+
+func round_action(parent:Control,short_name:String,full_name:String,offset:Vector2,diameter:int,accent:Color,callback:Callable)->Button:
+ var b=RoundAction.new()
+ b.text=short_name
+ b.tooltip_text=full_name
+ b.focus_mode=Control.FOCUS_NONE
+ b.size=Vector2(diameter,diameter)
+ b.position=offset
+ b.add_theme_font_size_override("font_size",18 if diameter>=80 else (15 if diameter>=70 else 14))
+ b.add_theme_color_override("font_color",Color("#fff7e4"))
+ b.add_theme_color_override("font_disabled_color",Color("#b8c2ca"))
+ for state in ["normal","hover","pressed","disabled","focus"]:
+  var bg=Color(0.055,0.105,0.16,0.93)
+  if state=="hover" or state=="focus":bg=Color(0.13,0.23,0.31,0.98)
+  if state=="pressed":bg=accent.darkened(0.55)
+  if state=="disabled":bg=Color(0.07,0.10,0.14,0.88)
+  var ring=style(bg,accent if state!="disabled" else Color("#536477"),diameter/2)
+  ring.set_border_width_all(2)
+  ring.content_margin_left=0
+  ring.content_margin_right=0
+  ring.content_margin_top=0
+  ring.content_margin_bottom=0
+  b.add_theme_stylebox_override(state,ring)
+ b.pressed.connect(callback)
+ parent.add_child(b)
+ mobile_buttons.append(b)
  return b
 
 func setup_ui():
  hud=CanvasLayer.new()
  add_child(hud)
  var root=Control.new()
+ hud.add_child(root)
  root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
  root.mouse_filter=Control.MOUSE_FILTER_IGNORE
- hud.add_child(root)
  var header=PanelContainer.new()
  header.position=Vector2(18,14)
- header.size=Vector2(500,120)
- header.add_theme_stylebox_override("panel",style(Color("#e319222d"),Color("#aa8c5b")))
+ header.size=Vector2(420,112)
+ header.mouse_filter=Control.MOUSE_FILTER_IGNORE
+ header.add_theme_stylebox_override("panel",style(Color(0.052,0.092,0.14,0.88),Color("#b79760"),14))
  root.add_child(header)
  var v=VBoxContainer.new()
  header.add_child(v)
  top=label("",20)
  v.add_child(top)
  hpbar=ProgressBar.new()
- hpbar.custom_minimum_size=Vector2(0,21)
+ hpbar.custom_minimum_size=Vector2(0,19)
  hpbar.show_percentage=false
- hpbar.add_theme_stylebox_override("fill",style(Color("#c94c4e"),Color("#f3796d"),4))
+ hpbar.add_theme_stylebox_override("background",style(Color("#202c3e"),Color("#3f4b5b"),5))
+ hpbar.add_theme_stylebox_override("fill",style(Color("#ce535d"),Color("#ff8c86"),5))
  v.add_child(hpbar)
  mpbar=ProgressBar.new()
- mpbar.custom_minimum_size=Vector2(0,14)
+ mpbar.custom_minimum_size=Vector2(0,12)
  mpbar.show_percentage=false
- mpbar.add_theme_stylebox_override("fill",style(Color("#387fdb"),Color("#7bbaff"),4))
+ mpbar.add_theme_stylebox_override("background",style(Color("#202c3e"),Color("#3f4b5b"),5))
+ mpbar.add_theme_stylebox_override("fill",style(Color("#397fdc"),Color("#83c6ff"),5))
  v.add_child(mpbar)
- quest=label("",16,Color("#ebca91"))
+ quest=label("",16,Color("#f2d5a2"))
  v.add_child(quest)
- var menu=HBoxContainer.new()
- menu.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
- menu.position=Vector2(790,18)
- menu.size=Vector2(470,46)
- root.add_child(menu)
+ menu_bar=HBoxContainer.new()
+ root.add_child(menu_bar)
+ anchor_rect(menu_bar,Vector2(1,0),Vector2(-492,16),Vector2(474,46))
  for a in [["World",show_world],["Gear",show_gear],["Skills",show_skills],["Base",show_base],["Menu",show_menu]]:
   var b=button(a[0],a[1])
   b.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-  menu.add_child(b)
+  menu_bar.add_child(b)
  message=label("",24,Color("#ffe3a1"))
  message.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
- message.position=Vector2(350,160)
- message.size=Vector2(580,50)
  message.mouse_filter=Control.MOUSE_FILTER_IGNORE
+ message.add_theme_color_override("font_outline_color",Color("#14212c"))
+ message.add_theme_constant_override("outline_size",7)
  root.add_child(message)
- var actions=GridContainer.new()
- actions.columns=3
- actions.position=Vector2(914,492)
- actions.size=Vector2(346,210)
- root.add_child(actions)
+ anchor_rect(message,Vector2(0.5,0),Vector2(-280,146),Vector2(560,44))
+
+ combat_ui=Control.new()
+ combat_ui.mouse_filter=Control.MOUSE_FILTER_IGNORE
+ root.add_child(combat_ui)
+ anchor_rect(combat_ui,Vector2(1,1),Vector2(-322,-267),Vector2(308,253))
+ var accents=[Color("#d798ff"),Color("#79c5ff"),Color("#7de0b2"),Color("#f2af7e")]
  for i in range(4):
-  var b=button(["1 NOVA","2 CHAIN","3 RECOVER","4 SUMMON"][i],func():cast(i))
-  b.custom_minimum_size=Vector2(110,54)
-  actions.add_child(b)
+  var offsets=[Vector2(7,35),Vector2(78,6),Vector2(166,6),Vector2(237,35)]
+  var b=round_action(combat_ui,["Skill","Chain","Heal","Ally"][i],["Skill utama","Chain lightning","Recover","Summon"][i],offsets[i],62,accents[i],func():cast(i))
   action_buttons.append(b)
- var atk=button("ATTACK",attack)
- atk.custom_minimum_size=Vector2(110,54)
+ var atk=round_action(combat_ui,"Attack","Serang; tahan untuk terus menyerang",Vector2(101,76),104,Color("#f2bf73"),attack)
+ attack_button=atk
  atk.button_down.connect(func():attack_held=true)
  atk.button_up.connect(func():attack_held=false)
- actions.add_child(atk)
- actions.add_child(button("DODGE",dodge))
- actions.add_child(button("POTION",drink))
- actions.add_child(button("RETURN",teleport))
- actions.add_child(button("INTERACT",interact))
+ round_action(combat_ui,"Dodge","Menghindar",Vector2(224,104),78,Color("#7dc5fa"),dodge)
+ round_action(combat_ui,"Interact","Berinteraksi",Vector2(6,104),78,Color("#96dcc1"),interact)
+ round_action(combat_ui,"Potion","Pakai potion",Vector2(64,181),62,Color("#f793a7"),drink)
+ round_action(combat_ui,"Return","Pulang memakai return scroll",Vector2(186,181),62,Color("#ccafd9"),teleport)
+
  stick=Control.new()
- stick.position=Vector2(20,500)
- stick.size=Vector2(190,190)
- stick.mouse_filter=Control.MOUSE_FILTER_STOP
+ stick.mouse_filter=Control.MOUSE_FILTER_IGNORE
  stick.draw.connect(draw_stick)
- stick.gui_input.connect(stick_input)
  root.add_child(stick)
+ anchor_rect(stick,Vector2(0,1),Vector2(20,-208),Vector2(188,188))
  map=Control.new()
- map.position=Vector2(1110,88)
- map.size=Vector2(150,150)
  map.mouse_filter=Control.MOUSE_FILTER_IGNORE
  map.draw.connect(draw_map)
  root.add_child(map)
- timer_text=label("WASD / arrows • Space attack • 1–4 spells • E interact",15,Color("#d8dce3"))
- timer_text.position=Vector2(270,680)
+ anchor_rect(map,Vector2(1,0),Vector2(-167,82),Vector2(150,150))
+
+ zoom_ui=Control.new()
+ zoom_ui.mouse_filter=Control.MOUSE_FILTER_IGNORE
+ root.add_child(zoom_ui)
+ anchor_rect(zoom_ui,Vector2(1,0),Vector2(-151,240),Vector2(136,45))
+ round_action(zoom_ui,"−","Zoom out",Vector2(0,0),45,Color("#9bb7d2"),func():adjust_zoom(3.0))
+ round_action(zoom_ui,"+","Zoom in",Vector2(83,0),45,Color("#9bb7d2"),func():adjust_zoom(-3.0))
+ auto_status=label("",16,Color("#9aebbf"))
+ auto_status.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+ auto_status.mouse_filter=Control.MOUSE_FILTER_IGNORE
+ root.add_child(auto_status)
+ anchor_rect(auto_status,Vector2(1,0),Vector2(-168,288),Vector2(149,24))
+
+ timer_text=label("WASD / panah  •  Spasi serang  •  1-4 skill  •  E interaksi",15,Color("#fff2db"))
+ timer_text.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+ timer_text.mouse_filter=Control.MOUSE_FILTER_IGNORE
+ timer_text.add_theme_color_override("font_outline_color",Color("#182331"))
+ timer_text.add_theme_constant_override("outline_size",7)
  root.add_child(timer_text)
+ anchor_rect(timer_text,Vector2(0.5,1),Vector2(-260,-33),Vector2(520,22))
+
+ modal_veil=ColorRect.new()
+ modal_veil.color=Color(0.02,0.04,0.075,0.57)
+ modal_veil.mouse_filter=Control.MOUSE_FILTER_STOP
+ root.add_child(modal_veil)
+ modal_veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+ modal_veil.hide()
  panel=PanelContainer.new()
- panel.position=Vector2(355,130)
- panel.size=Vector2(570,470)
- panel.add_theme_stylebox_override("panel",style(Color("#f218202c"),Color("#c5a365"),12))
+ panel.add_theme_stylebox_override("panel",style(Color(0.055,0.105,0.16,0.97),Color("#c5a365"),18))
  panel.hide()
  root.add_child(panel)
+ anchor_rect(panel,Vector2(0.5,0.5),Vector2(-309,-254),Vector2(618,508))
+ sync_gameplay_ui()
+
+func sync_gameplay_ui():
+ var active=started and not dialog_open
+ for c in [menu_bar,combat_ui,stick,zoom_ui,timer_text,auto_status]:c.visible=active
+ if active:auto_status.text="AUTO AKTIF" if auto_combat else ""
 
 func draw_stick():
- stick.draw_circle(Vector2(95,95),82,Color("#60242c3a"))
- stick.draw_arc(Vector2(95,95),82,0,TAU,64,Color("#ad8d62"),2)
- stick.draw_circle(Vector2(95,95)+joystick*52,28,Color("#b96d8494"))
- stick.draw_circle(Vector2(95,95)+joystick*52,11,Color("#ecd2a3"))
+ var center=stick.size*0.5
+ stick.draw_circle(center,81,Color(0.045,0.092,0.145,0.68))
+ stick.draw_arc(center,81,0,TAU,64,Color("#d4b07e"),2,true)
+ stick.draw_arc(center,43,0,TAU,48,Color(0.67,0.79,0.9,0.27),1,true)
+ stick.draw_circle(center+joystick*55,26,Color("#587b94"))
+ stick.draw_circle(center+joystick*55,10,Color("#ffe2a3"))
 
-func stick_input(event:InputEvent):
- if event is InputEventScreenTouch:
-  if event.pressed and touch_id==-1:touch_id=event.index
-  elif not event.pressed and event.index==touch_id:touch_id=-1;joystick=Vector2.ZERO
-  if event.index==touch_id:joystick=((event.position-Vector2(95,95))/55).limit_length()
- elif event is InputEventScreenDrag and event.index==touch_id:
-  joystick=((event.position-Vector2(95,95))/55).limit_length()
- elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
-  dragging=event.pressed
-  joystick=((event.position-Vector2(95,95))/55).limit_length() if dragging else Vector2.ZERO
- elif event is InputEventMouseMotion and dragging:
-  joystick=((event.position-Vector2(95,95))/55).limit_length()
+func reset_controls():
+ touch_id=-1
+ dragging=false
+ actions_by_finger.clear()
+ joystick=Vector2.ZERO
+ attack_held=false
+ if is_instance_valid(stick):stick.queue_redraw()
+
+func _notification(what:int):
+ if what==NOTIFICATION_APPLICATION_FOCUS_OUT or what==NOTIFICATION_APPLICATION_PAUSED:
+  reset_controls()
+
+func control_point(c:Control,p:Vector2)->Vector2:
+ return c.get_global_transform_with_canvas().affine_inverse()*p
+
+func point_in_circle(c:Control,p:Vector2)->bool:
+ return c.is_visible_in_tree() and control_point(c,p).distance_to(c.size*0.5)<=minf(c.size.x,c.size.y)*0.5
+
+func circle_at(p:Vector2)->Button:
+ for b in mobile_buttons:
+  if point_in_circle(b,p):return b
+ return null
+
+func apply_stick(p:Vector2):
+ joystick=((control_point(stick,p)-stick.size*0.5)/55.0).limit_length()
  stick.queue_redraw()
 
+func _input(event:InputEvent):
+ if not started or dialog_open: return
+ if event is InputEventScreenTouch:
+  if event.pressed:
+   if touch_id==-1 and point_in_circle(stick,event.position):
+    touch_id=event.index
+    apply_stick(event.position)
+    get_viewport().set_input_as_handled()
+    return
+   var action_btn:=circle_at(event.position)
+   if action_btn!=null:
+    actions_by_finger[event.index]=action_btn
+    if action_btn==attack_button and not action_btn.disabled:
+     attack_held=true
+     attack()
+    get_viewport().set_input_as_handled()
+  elif event.index==touch_id:
+   touch_id=-1
+   joystick=Vector2.ZERO
+   stick.queue_redraw()
+   get_viewport().set_input_as_handled()
+  elif actions_by_finger.has(event.index):
+   var b:Button=actions_by_finger[event.index]
+   actions_by_finger.erase(event.index)
+   if b==attack_button:attack_held=actions_by_finger.values().has(attack_button)
+   elif not event.canceled and not b.disabled and point_in_circle(b,event.position):b.pressed.emit()
+   get_viewport().set_input_as_handled()
+ elif event is InputEventScreenDrag:
+  if event.index==touch_id:
+   apply_stick(event.position)
+   get_viewport().set_input_as_handled()
+  elif actions_by_finger.has(event.index):get_viewport().set_input_as_handled()
+ elif event is InputEventMouse:
+  if event.device==InputEvent.DEVICE_ID_EMULATION:
+   if touch_id>=0 or circle_at(event.position)!=null or point_in_circle(stick,event.position):
+    get_viewport().set_input_as_handled()
+   return
+  if event is InputEventMouseButton:
+   if event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+    adjust_zoom(-2.0 if event.button_index==MOUSE_BUTTON_WHEEL_UP else 2.0)
+    get_viewport().set_input_as_handled()
+   elif event.button_index==MOUSE_BUTTON_LEFT and (dragging or event.pressed and point_in_circle(stick,event.position)):
+    dragging=event.pressed
+    if dragging:apply_stick(event.position)
+    else:joystick=Vector2.ZERO;stick.queue_redraw()
+    get_viewport().set_input_as_handled()
+  elif event is InputEventMouseMotion and dragging:
+   apply_stick(event.position)
+   get_viewport().set_input_as_handled()
+
 func draw_map():
- map.draw_style_box(style(Color("#b5182029"),Color("#9d8056")),Rect2(Vector2.ZERO,map.size))
+ map.draw_style_box(style(Color(0.065,0.105,0.15,0.88),Color("#b39862")),Rect2(Vector2.ZERO,map.size))
  var transform_pos=func(p:Vector3):return Vector2(75+p.x*1.1,75+p.z*1.1)
  for e in enemies:
   if is_instance_valid(e):map.draw_circle(transform_pos.call(e.position),4 if e.boss else 2,Color("#ee6e54"))
@@ -283,19 +431,26 @@ func draw_map():
 
 func open_panel(title:String)->VBoxContainer:
  dialog_open=true
- attack_held=false
- joystick=Vector2.ZERO
+ reset_controls()
+ modal_veil.show()
+ sync_gameplay_ui()
  for c in panel.get_children():panel.remove_child(c);c.queue_free()
  var outer=VBoxContainer.new()
+ outer.add_theme_constant_override("separation",12)
  panel.add_child(outer)
  var head=HBoxContainer.new()
  outer.add_child(head)
  var t=label(title,27,Color("#ffdb95"))
  t.size_flags_horizontal=Control.SIZE_EXPAND_FILL
  head.add_child(t)
- if started:head.add_child(button("Close",close_panel))
+ if started:
+  var dismiss:=button("Tutup ✕",close_panel)
+  dismiss.custom_minimum_size=Vector2(105,44)
+  head.add_child(dismiss)
  var scroll=ScrollContainer.new()
- scroll.custom_minimum_size=Vector2(535,390)
+ scroll.custom_minimum_size=Vector2(0,0)
+ scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
+ scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
  outer.add_child(scroll)
  var v=VBoxContainer.new()
  v.size_flags_horizontal=Control.SIZE_EXPAND_FILL
@@ -306,7 +461,10 @@ func open_panel(title:String)->VBoxContainer:
 
 func close_panel():
  panel.hide()
+ modal_veil.hide()
  dialog_open=false
+ reset_controls()
+ sync_gameplay_ui()
 
 func show_classes():
  var v=open_panel("DRAGONFALL  •  Choose your hero")
@@ -326,15 +484,48 @@ func new_game(i:int):
  save_game()
 
 func show_menu():
- var v=open_panel("Field journal")
+ if not started:return
+ var v=open_panel("Jurnal Petualangan")
  v.add_child(label("Total defeated: %d     Level: %d     Login streak: %d"%[kills,lvl,login_streak]))
  v.add_child(label("Campaign seals: %d / 6 • Deepest: %d • Relics: %d"%[cleared.size(),deepest,relics]))
  v.add_child(button("Daily reward",func():daily_reward();close_panel()))
- v.add_child(button("Graphics: "+["Low","Medium","High"][graphics],func():graphics=(graphics+1)%3;env.environment.fog_enabled=graphics>0;show_menu()))
+ v.add_child(button("Pengaturan",show_settings))
  v.add_child(button("Save game",func():save_game();close_panel();notify("Progress saved")))
  v.add_child(button("Return to sanctuary",func():close_panel();teleport()))
  v.add_child(label("Keyboard: WASD, Space, 1–4, Q potion, E interact, R return, Shift dodge.",15))
- v.add_child(label("Touch: left joystick and action buttons.",15))
+ v.add_child(label("Sentuh joystick kiri untuk bergerak; tombol bulat di kanan.",16))
+
+func show_settings():
+ if not started:return
+ var v=open_panel("Pengaturan")
+ v.add_child(button("Auto Combat: "+("AKTIF" if auto_combat else "MATI"),func():
+  auto_combat=not auto_combat
+  save_game()
+  show_settings()
+ ))
+ var note=label("Auto mendekati dan menyerang musuh di sekitar saat bertualang. Gerakan manual mengambil alih. Auto tidak memakai potion atau return scroll.",17)
+ note.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+ v.add_child(note)
+ v.add_child(button("Grafik: "+["Rendah","Sedang","Tinggi"][graphics],func():graphics=(graphics+1)%3;env.environment.fog_enabled=graphics>0;save_game();show_settings()))
+ var zoom_row=HBoxContainer.new()
+ v.add_child(zoom_row)
+ var zoom_text=label("Zoom: %d%%"%roundi(2700.0/camera_size))
+ zoom_row.add_child(zoom_text)
+ for step in [3.0,-3.0,0.0]:
+  var b=button("−" if step>0 else ("+" if step<0 else "Reset"),func():
+   if step==0.0:camera_size=27.0;cam.size=camera_size;save_game()
+   else:adjust_zoom(step)
+   zoom_text.text="Zoom: %d%%"%roundi(2700.0/camera_size)
+  )
+  b.custom_minimum_size=Vector2(49,43)
+  zoom_row.add_child(b)
+ v.add_child(button("Kembali ke jurnal",show_menu))
+
+func adjust_zoom(delta:float):
+ camera_size=clampf(camera_size+delta,15.0,43.0)
+ cam.size=camera_size
+ save_game()
+
 
 func show_world():
  var v=open_panel("Atlas of broken realms")
@@ -514,8 +705,8 @@ func cylinder_at(p:Vector3,r:float,h:float,col:Color,em:float=0.0)->MeshInstance
  return mesh_at(c,p,col,em)
 
 func ground_height(x:float,z:float)->float:
- if zone==0 or dungeon or training:return 0
- return 0.85*sin(x*0.095)*sin(z*0.12)+0.35*sin(x*0.21+z*0.17)
+ if dungeon:return 0.0
+ return ground_profile.height(zone,training,x,z)
 
 func place_model(path:String,p:Vector3,h:float)->Node3D:
  var a=Actor.new()
@@ -526,30 +717,7 @@ func place_model(path:String,p:Vector3,h:float)->Node3D:
  return a
 
 func terrain():
- var st=SurfaceTool.new()
- st.begin(Mesh.PRIMITIVE_TRIANGLES)
- var ground_col:Color=D.ZONES[zone][1]
- if dungeon:ground_col=ground_col.darkened(0.22)
- for x in range(-64,64,2):
-  for z in range(-64,64,2):
-   var a=Vector3(x,ground_height(x,z),z)
-   var b=Vector3(x+2,ground_height(x+2,z),z)
-   var c=Vector3(x+2,ground_height(x+2,z+2),z+2)
-   var d=Vector3(x,ground_height(x,z+2),z+2)
-   var variation=0.09*sin(x*0.45+z*0.17)+0.06*cos(z*0.32)
-   var color=ground_col.lightened(maxf(0,variation)).darkened(maxf(0,-variation))
-   if absf(x)<2.2 or absf(z)<2.2:color=ground_col.lerp(Color("#9e886d"),0.28)
-   for point in [a,b,c,a,c,d]:
-    st.set_color(color)
-    st.add_vertex(point)
- st.generate_normals()
- var m=StandardMaterial3D.new()
- m.vertex_color_use_as_albedo=true
- m.cull_mode=BaseMaterial3D.CULL_DISABLED
- var ground=MeshInstance3D.new()
- ground.mesh=st.commit()
- ground.material_override=m
- world.add_child(ground)
+ world.add_child(ground_profile.build(zone,training,D.ZONES[zone][1]))
 
 func enter_zone(i:int,is_dungeon:bool=false,is_training:bool=false,ai:bool=false):
  if not is_instance_valid(world):pass
@@ -583,6 +751,7 @@ func enter_zone(i:int,is_dungeon:bool=false,is_training:bool=false,ai:bool=false
    if n%3==0:
     for j in range(3):
      var pos=p+Vector3(j*1.5,0,0)
+     pos.y=ground_height(pos.x,pos.z)
      var h=rand.randf_range(0.8,3.8)
      var stone=box_at(pos+Vector3(0,h/2,0),Vector3(1.35,h,1.25),rock_color)
      stone.rotation.y=rand.randf_range(-0.13,0.13)
@@ -687,6 +856,7 @@ func enter_zone(i:int,is_dungeon:bool=false,is_training:bool=false,ai:bool=false
  home_heal=0
  update_camera(1.0)
  notify(D.ZONES[zone][0]+(" • Dungeon" if dungeon else (" • Arena" if training else "")))
+ refresh_hud(0.0)
  if started:save_game()
 
 func add_gate(p:Vector3,txt:String,col:Color):
@@ -821,7 +991,17 @@ func _physics_process(dt:float):
  if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):movement.y-=1
  if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):movement.y+=1
  movement=movement.limit_length()
+ # Match the joystick's vertical and horizontal axes to the camera.
  var dir=Vector3(movement.x,0,movement.y).rotated(Vector3.UP,PI/4)
+ var auto_attack:=false
+ if dir.length()<=0.1 and auto_combat and (zone>0 or training) and not items.is_empty():
+  var e=nearest(hero.position,20.0)
+  if e!=null:
+   var separation:Vector3=e.position-hero.position
+   if separation.length()<float(D.WEAPONS[int(items[equip].id)][2])-0.2:auto_attack=true
+   elif separation.length()>0.1:
+    separation.y=0
+    dir=separation.normalized()
  var speed=7.4+stats[1]*0.11
  if dir.length()>0.1:
   hero.face(dir)
@@ -834,7 +1014,7 @@ func _physics_process(dt:float):
    elif can_move(pz):hero.position=pz
   hero.position.y=ground_height(hero.position.x,hero.position.z)
  hero.step(dt,dir.length()>0.1)
- if attack_held or Input.is_physical_key_pressed(KEY_SPACE):attack()
+ if attack_held or auto_attack or Input.is_physical_key_pressed(KEY_SPACE):attack()
  for e in enemies.duplicate():
   if not is_instance_valid(e):continue
   var dist=e.position.distance_to(hero.position)
@@ -914,8 +1094,9 @@ func refresh_hud(dt:float):
  mpbar.max_value=100+stats[2]*4;mpbar.value=mana
  quest.text=("Sanctuary  |  Market, stash & arena" if zone==0 and not training else "%s%s  |  Defeated: %d  |  %s"%[D.ZONES[zone][0]," / Depths %d"%dungeon_floor if dungeon else "",zone_kills,"Boss remains" if enemies.any(func(e):return is_instance_valid(e) and e.boss) else "Boss defeated"])
  for i in range(4):
-  action_buttons[i].text=(["1 "+D.HEROES[hero_class][3],"2 CHAIN","3 RECOVER","4 SUMMON"][i] if cooldown[i]<=0 else "%.1fs"%cooldown[i])
+  action_buttons[i].text=(["Skill","Chain","Heal","Ally"][i] if cooldown[i]<=0 else "%.1fs"%cooldown[i])
   action_buttons[i].disabled=cooldown[i]>0
+ action_buttons[0].tooltip_text=D.HEROES[hero_class][3]
  message_timer-=dt
  if message_timer<=0:message.text=""
  map.queue_redraw()
@@ -939,6 +1120,8 @@ func _unhandled_key_input(event:InputEvent):
   KEY_TAB:show_gear()
   KEY_F:swap_weapon()
   KEY_M:show_world()
+  KEY_EQUAL,KEY_KP_ADD:adjust_zoom(-3.0)
+  KEY_MINUS,KEY_KP_SUBTRACT:adjust_zoom(3.0)
 
 func nearest(p:Vector3,reach:float):
  var target=null
@@ -1168,7 +1351,7 @@ func die():
 
 func save_game():
  if not started or "--smoke-test" in OS.get_cmdline_user_args():return
- var data={"class":hero_class,"items":items,"stash":stash,"gold":gold,"bank":bank,"equip":equip,"lvl":lvl,"xp":xp,"points":points,"skill_points":skill_points,"stats":stats,"skills":skills,"passive":passive,"potions":potions,"scrolls":scrolls,"unlocked":unlocked,"kills":kills,"cleared":cleared,"last_day":last_day,"login_streak":login_streak,"graphics":graphics,"talents":talents,"deepest":deepest,"relics":relics}
+ var data={"class":hero_class,"items":items,"stash":stash,"gold":gold,"bank":bank,"equip":equip,"lvl":lvl,"xp":xp,"points":points,"skill_points":skill_points,"stats":stats,"skills":skills,"passive":passive,"potions":potions,"scrolls":scrolls,"unlocked":unlocked,"kills":kills,"cleared":cleared,"last_day":last_day,"login_streak":login_streak,"graphics":graphics,"camera_size":camera_size,"auto_combat":auto_combat,"talents":talents,"deepest":deepest,"relics":relics}
  var f=FileAccess.open(SAVE+".tmp",FileAccess.WRITE)
  if f==null:return
  f.store_string(JSON.stringify(data));f.close()
@@ -1185,6 +1368,8 @@ func read_save()->bool:
  points=int(data.get("points",0));skill_points=int(data.get("skill_points",0));stats=data.get("stats",[0,0,0,0,0,0]);skills=data.get("skills",[0,0,0,0]);passive=int(data.get("passive",0))
  potions=int(data.get("potions",4));scrolls=int(data.get("scrolls",3));unlocked=int(data.get("unlocked",1));kills=int(data.get("kills",0));cleared=data.get("cleared",[])
  last_day=str(data.get("last_day",""));login_streak=int(data.get("login_streak",0));graphics=int(data.get("graphics",1))
+ camera_size=clampf(float(data.get("camera_size",27.0)),15.0,43.0);cam.size=camera_size
+ auto_combat=bool(data.get("auto_combat",false))
  talents=data.get("talents",[0,0,0,0]);deepest=int(data.get("deepest",0));relics=int(data.get("relics",0))
  return true
 

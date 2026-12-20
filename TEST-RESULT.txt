@@ -1,4 +1,5 @@
-0.2.0 source smoke: PASS
-0.2.0 exported ZIP payload smoke: PASS
-APK V2 RSA/SHA256 signature and payload integrity: PASS (custom spec-based verifier; validated prior original APK too)
-Android device install and performance: NOT TESTED
+0.2.1 Godot 4.8 source smoke: PASS
+0.2.1 simulated touchscreen controls, journal contrast/Close control, zoom, Auto, terrain and save reload: PASS
+0.2.1 exact exported asset payload smoke: PASS
+0.2.1 Android ARM64 test APK: official SDK export; apksigner v2/v3 and zipalign verification PASS
+Physical Android install and performance: not tested
