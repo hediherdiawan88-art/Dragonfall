@@ -1,0 +1,13 @@
+.godot/
+*.tmp
+/export/
+/assets/
+!assets/brand/
+!assets/brand/dragonfall.svg
+*.apk
+*.pem
+*.crt
+*.jks
+*.keystore
+*.pck
+__pycache__/

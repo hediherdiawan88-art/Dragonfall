@@ -1,0 +1,4 @@
+0.2.0 source smoke: PASS
+0.2.0 exported ZIP payload smoke: PASS
+APK V2 RSA/SHA256 signature and payload integrity: PASS (custom spec-based verifier; validated prior original APK too)
+Android device install and performance: NOT TESTED
